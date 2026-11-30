@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hinglish Dubber</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700;800&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#14121a;--panel:#1e1b29;--line:#322d44;--text:#efeaf7;--mute:#9a93b0;--hot:#ff3d81;--cool:#5ee7df;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 "Instrument Sans",system-ui,sans-serif;padding:24px 16px 80px}
+main{max-width:760px;margin:0 auto}
+h1{font:800 clamp(2rem,6vw,3.2rem)/1.05 "Bricolage Grotesque",system-ui,sans-serif;margin:8px 0 6px;letter-spacing:-.02em}
+h2{font:700 1.25rem "Bricolage Grotesque",system-ui,sans-serif;margin:0 0 12px}
+p.sub{color:var(--mute);margin:0 0 24px;max-width:56ch}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
+section[hidden]{display:none}
+label{display:block;color:var(--mute);font-size:.9rem;margin:10px 0 4px}
+input[type=password],input[type=file],select{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
+button{background:var(--hot);color:#fff;border:0;border-radius:10px;padding:11px 18px;font:600 1rem "Instrument Sans",sans-serif;cursor:pointer;margin-top:14px}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--text);margin:0;padding:9px 14px}
+button:disabled{opacity:.5;cursor:wait}
+:focus-visible{outline:2px solid var(--cool);outline-offset:2px}
+.row{display:flex;gap:8px;align-items:center}.row select{flex:1}
+.chk{display:flex;gap:8px;align-items:center;color:var(--mute);font-size:.9rem;margin-top:8px}
+#status{color:var(--cool);min-height:1.4em;margin-top:10px;font-size:.95rem}
+#bar{height:6px;background:var(--bg);border-radius:6px;overflow:hidden;margin-top:8px}
+#bar i{display:block;height:100%;width:0;background:var(--hot);transition:width .3s}
+.lane{display:flex;align-items:center;gap:10px;margin:6px 0}
+.lane b{flex:0 0 130px;font-size:.85rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track{position:relative;flex:1;height:18px;background:var(--bg);border-radius:5px}
+.track i{position:absolute;top:2px;bottom:2px;border-radius:3px;min-width:2px}
+.meta{color:var(--mute);font-size:.9rem;margin:0 0 10px}
+video,audio{width:100%;border-radius:10px;background:#000}
+.err{color:#ff8a8a}
+.lines{max-height:240px;overflow:auto;font-size:.9rem;color:var(--mute);border-top:1px solid var(--line);margin-top:12px;padding-top:8px}
+.lines div{margin:4px 0}.lines em{color:var(--text);font-style:normal}
+@media (prefers-reduced-motion:reduce){#bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>Hinglish dubber</h1>
+<p class="sub">Upload a clip in any language. Gemini finds the speakers, rewrites the dialogue in natural Hinglish, and voices it. Your key stays in this browser and is only sent to Google.</p>
+
+<section id="s1">
+  <h2>1. Key and video</h2>
+  <label for="key">Google AI Studio API key</label>
+  <input id="key" type="password" autocomplete="off" placeholder="Paste your key">
+  <div class="chk"><input id="rem" type="checkbox"><label for="rem" style="margin:0">Remember on this device</label></div>
+  <label for="vid">Video (up to 5 minutes)</label>
+  <input id="vid" type="file" accept="video/*">
+  <button id="scan">Scan video</button>
+</section>
+
+<section id="s2" hidden>
+  <h2>2. Speakers and voices</h2>
+  <p class="meta" id="info"></p>
+  <div id="lanes"></div>
+  <label for="mSp">Male lead is</label>
+  <select id="mSp"></select>
+  <label for="mVo">Male lead voice</label>
+  <div class="row"><select id="mVo"></select><button class="ghost" id="mPl">Play sample</button></div>
+  <label for="fSp">Female lead is</label>
+  <select id="fSp"></select>
+  <label for="fVo">Female lead voice</label>
+  <div class="row"><select id="fVo"></select><button class="ghost" id="fPl">Play sample</button></div>
+  <p class="meta" style="margin-top:12px">Everyone else gets a voice automatically.</p>
+  <button id="dub">Dub the video</button>
+  <div class="lines" id="lines"></div>
+</section>
+
+<section id="s3" hidden>
+  <h2>3. Dubbed result</h2>
+  <video id="pv" controls playsinline muted></video>
+  <audio id="pa"></audio>
+  <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">
+    <button class="ghost" id="dlA" style="margin:0">Download dubbed audio (WAV)</button>
+    <button id="dlV" style="margin:0">Export video (WebM)</button>
+  </div>
+  <p class="meta" style="margin-top:10px">Video export records in real time, so keep this tab open until it finishes.</p>
+</section>
+
+<div id="status" role="status"></div>
+<div id="bar"><i></i></div>
+</main>
+
+<script>
+const $=s=>document.querySelector(s), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const API="https://generativelanguage.googleapis.com";
+const LLM="gemini-2.5-flash", TTS="gemini-2.5-flash-preview-tts";
+const VOICES={
+  male:["Puck","Charon","Fenrir","Orus","Enceladus","Iapetus","Umbriel","Algieba","Algenib","Rasalgethi","Alnilam","Schedar","Achird","Zubenelgenubi","Sadachbia","Sadaltager"],
+  female:["Zephyr","Kore","Leda","Aoede","Callirrhoe","Autonoe","Despina","Erinome","Laomedeia","Achernar","Gacrux","Pulcherrima","Vindemiatrix","Sulafat"]
+};
+const COLORS=["#ff3d81","#5ee7df","#ffd166","#9b8cff","#7ae582","#ff9f68","#6fb7ff","#f28bd8"];
+const SAMPLE="Arre yaar, tum toh kamaal ho! Chalo, aaj ek nayi kahani shuru karte hain.";
+let key="", file=null, info=null, wavBlob=null, cache={};
+
+if(localStorage.getItem("gkey")){$("#key").value=localStorage.getItem("gkey");$("#rem").checked=true}
+
+function say(t,err){const s=$("#status");s.textContent=t;s.className=err?"err":""}
+function prog(p){$("#bar i").style.width=Math.round(p*100)+"%"}
+function hdr(){return {"x-goog-api-key":key,"Content-Type":"application/json"}}
+
+async function post(path,body){
+  for(let i=0;i<5;i++){
+    const r=await fetch(API+path,{method:"POST",headers:hdr(),body:JSON.stringify(body)});
+    if(r.ok) return r.json();
+    if((r.status===429||r.status>=500)&&i<4){await sleep(2500*(i+1));continue}
+    let m=r.statusText;try{m=(await r.json()).error.message}catch(e){}
+    throw new Error(m)
+  }
+}
+
+async function upload(f){
+  const st=await fetch(API+"/upload/v1beta/files",{method:"POST",headers:{"x-goog-api-key":key,"X-Goog-Upload-Protocol":"resumable","X-Goog-Upload-Command":"start","X-Goog-Upload-Header-Content-Length":f.size,"X-Goog-Upload-Header-Content-Type":f.type,"Content-Type":"application/json"},body:JSON.stringify({file:{display_name:f.name}})});
+  if(!st.ok) throw new Error("Upload failed. Check your API key.");
+  const url=st.headers.get("x-goog-upload-url");
+  const up=await fetch(url,{method:"POST",headers:{"X-Goog-Upload-Offset":"0","X-Goog-Upload-Command":"upload, finalize"},body:f});
+  let fl=(await up.json()).file;
+  while(fl.state==="PROCESSING"){
+    await sleep(3000);
+    fl=await (await fetch(API+"/v1beta/"+fl.name,{headers:{"x-goog-api-key":key}})).json();
+  }
+  if(fl.state!=="ACTIVE") throw new Error("Google could not process this video.");
+  return fl;
+}
+
+const PROMPT=`Watch this video and listen closely. Return JSON only, no markdown, in this shape:
+{"language":"detected spoken language","speakers":[{"id":"S1","name":"short label","role":"e.g. teacher, male lead, male lead's friend, female lead's friend, shopkeeper, narrator","gender":"male or female","lead":"male or female or empty string"}],"lines":[{"start":0.0,"end":2.5,"speaker":"S1","original":"what was said","hinglish":"the dub line","tone":"two or three words for delivery, e.g. excited, whispering, annoyed"}]}
+Rules:
+- Cover all speech in order. start and end are numbers in seconds.
+- Mark at most one speaker as the male lead and one as the female lead (lead field). Everyone else has an empty lead.
+- hinglish: natural spoken Hinglish in Roman script, the way real Indian friends talk. Mix Hindi and English the way people actually do. Adapt idioms, jokes and emotion instead of translating word for word. Keep each line roughly as long as the original speech so it fits the timing. No stage directions or speaker names inside the line.`;
+
+async function scan(){
+  key=$("#key").value.trim(); file=$("#vid").files[0];
+  if(!key||!file) return say("Add your API key and pick a video first.",1);
+  if(file.size>2e9) return say("That file is too large.",1);
+  if($("#rem").checked) localStorage.setItem("gkey",key); else localStorage.removeItem("gkey");
+  $("#scan").disabled=true; prog(.05);
+  try{
+    say("Uploading video to Gemini..."); const fl=await upload(file); prog(.3);
+    say("Scanning speakers and writing the Hinglish script...");
+    const d=await post(`/v1beta/models/${LLM}:generateContent`,{contents:[{parts:[{fileData:{mimeType:fl.mimeType,fileUri:fl.uri}},{text:PROMPT}]}],generationConfig:{responseMimeType:"application/json"}});
+    const raw=d.candidates[0].content.parts.map(p=>p.text||"").join("").replace(/```json|```/g,"").trim();
+    info=JSON.parse(raw);
+    info.lines=info.lines.map(l=>({...l,start:+l.start,end:+l.end})).filter(l=>l.hinglish&&isFinite(l.start)&&isFinite(l.end)).sort((a,b)=>a.start-b.start);
+    show(); prog(0); say("Pick the two lead voices, then dub.");
+  }catch(e){say("Scan failed: "+e.message,1);prog(0)}
+  $("#scan").disabled=false;
+}
+
+function show(){
+  $("#s2").hidden=false;
+  const total=Math.max(...info.lines.map(l=>l.end),1);
+  $("#info").textContent=`Language: ${info.language} · ${info.speakers.length} speakers · ${info.lines.length} lines`;
+  $("#lanes").innerHTML=info.speakers.map((s,i)=>{
+    const blocks=info.lines.filter(l=>l.speaker===s.id).map(l=>`<i style="left:${l.start/total*100}%;width:${Math.max((l.end-l.start)/total*100,.4)}%;background:${COLORS[i%8]}"></i>`).join("");
+    return `<div class="lane"><b title="${s.role}">${s.name} (${s.role})</b><div class="track">${blocks}</div></div>`}).join("");
+  const opts=info.speakers.map(s=>`<option value="${s.id}">${s.name} (${s.role})</option>`).join("");
+  $("#mSp").innerHTML=opts; $("#fSp").innerHTML=opts;
+  const m=info.speakers.find(s=>s.lead==="male")||info.speakers.find(s=>s.gender==="male")||info.speakers[0];
+  const f=info.speakers.find(s=>s.lead==="female")||info.speakers.find(s=>s.gender==="female")||info.speakers[0];
+  $("#mSp").value=m.id; $("#fSp").value=f.id;
+  $("#mVo").innerHTML=VOICES.male.map(v=>`<option>${v}</option>`).join("");
+  $("#fVo").innerHTML=VOICES.female.map(v=>`<option>${v}</option>`).join("");
+  $("#lines").innerHTML=info.lines.map(l=>`<div>${l.start.toFixed(1)}s ${l.speaker}: ${l.original||""}<br><em>${l.hinglish}</em></div>`).join("");
+}
+
+function pcmToBuffer(ctx,b64){
+  const bin=atob(b64), n=bin.length>>1, buf=ctx.createBuffer(1,n,24000), ch=buf.getChannelData(0);
+  for(let i=0;i<n;i++){let v=bin.charCodeAt(2*i)|(bin.charCodeAt(2*i+1)<<8); if(v>32767)v-=65536; ch[i]=v/32768}
+  return buf;
+}
+
+async function speak(ctx,text,voice,tone){
+  const k=voice+"|"+tone+"|"+text;
+  if(cache[k]) return cache[k];
+  const d=await post(`/v1beta/models/${TTS}:generateContent`,{
+    contents:[{parts:[{text:`Say in a ${tone||"natural"}, relaxed, conversational tone, like a real person talking and not reading: ${text}`}]}],
+    generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:voice}}}}});
+  const part=d.candidates[0].content.parts.find(p=>p.inlineData);
+  return cache[k]=pcmToBuffer(ctx,part.inlineData.data);
+}
+
+async function sample(sel,btn){
+  key=$("#key").value.trim(); if(!key) return say("Add your API key first.",1);
+  btn.disabled=true; say("Generating sample...");
+  try{
+    const ctx=new AudioContext(), b=await speak(ctx,SAMPLE,$(sel).value,"friendly");
+    const s=ctx.createBufferSource(); s.buffer=b; s.connect(ctx.destination); s.start(); say("");
+  }catch(e){say("Sample failed: "+e.message,1)}
+  btn.disabled=false;
+}
+
+function pickVoices(){
+  const map={}, used=new Set([$("#mVo").value,$("#fVo").value]);
+  map[$("#mSp").value]=$("#mVo").value; map[$("#fSp").value]=$("#fVo").value;
+  const idx={male:0,female:0};
+  info.speakers.forEach(s=>{
+    if(map[s.id]) return;
+    const g=s.gender==="female"?"female":"male", pool=VOICES[g].filter(v=>!used.has(v));
+    const v=(pool.length?pool:VOICES[g])[idx[g]++%(pool.length||VOICES[g].length)];
+    map[s.id]=v; used.add(v);
+  });
+  return map;
+}
+
+async function dub(){
+  key=$("#key").value.trim(); $("#dub").disabled=true;
+  try{
+    const map=pickVoices(), ctx=new AudioContext(), L=info.lines, bufs=new Array(L.length);
+    let done=0, next=0;
+    const worker=async()=>{while(next<L.length){const i=next++;
+      bufs[i]=await speak(ctx,L[i].hinglish,map[L[i].speaker]||"Puck",L[i].tone);
+      done++; prog(.1+.7*done/L.length); say(`Voicing lines ${done}/${L.length}...`)}};
+    await Promise.all([worker(),worker()]);
+
+    say("Mixing audio...");
+    const url=URL.createObjectURL(file), v=$("#pv"); v.src=url;
+    await new Promise(r=>v.onloadedmetadata=r);
+    const SR=44100; let orig=null;
+    try{orig=await ctx.decodeAudioData(await file.arrayBuffer())}catch(e){}
+    let cursor=0; const plan=L.map((l,i)=>{
+      const slot=Math.max(l.end-l.start,.3), ratio=bufs[i].duration/slot;
+      const rate=ratio>1.05?Math.min(ratio,1.4):1, t=Math.max(l.start,cursor);
+      cursor=t+bufs[i].duration/rate+.05; return {t,rate,i}});
+    const len=Math.ceil(Math.max(v.duration,cursor)*SR), off=new OfflineAudioContext(2,len,SR);
+    if(orig){const o=off.createBufferSource(),g=off.createGain();g.gain.value=.12;o.buffer=orig;o.connect(g).connect(off.destination);o.start()}
+    plan.forEach(p=>{const s=off.createBufferSource();s.buffer=bufs[p.i];s.playbackRate.value=p.rate;s.connect(off.destination);s.start(p.t)});
+    const out=await off.startRendering();
+    wavBlob=toWav(out); $("#pa").src=URL.createObjectURL(wavBlob);
+    $("#s3").hidden=false; prog(1); say("Done. Press play to watch the dub."); $("#s3").scrollIntoView({behavior:"smooth"});
+  }catch(e){say("Dubbing failed: "+e.message,1)}
+  $("#dub").disabled=false;
+}
+
+function toWav(buf){
+  const n=buf.length,ch=buf.numberOfChannels,ab=new ArrayBuffer(44+n*ch*2),dv=new DataView(ab);
+  const w=(o,s)=>[...s].forEach((c,i)=>dv.setUint8(o+i,c.charCodeAt(0)));
+  w(0,"RIFF");dv.setUint32(4,36+n*ch*2,true);w(8,"WAVEfmt ");dv.setUint32(16,16,true);dv.setUint16(20,1,true);dv.setUint16(22,ch,true);
+  dv.setUint32(24,buf.sampleRate,true);dv.setUint32(28,buf.sampleRate*ch*2,true);dv.setUint16(32,ch*2,true);dv.setUint16(34,16,true);w(36,"data");dv.setUint32(40,n*ch*2,true);
+  const d=[...Array(ch)].map((_,c)=>buf.getChannelData(c)); let o=44;
+  for(let i=0;i<n;i++)for(let c=0;c<ch;c++){const s=Math.max(-1,Math.min(1,d[c][i]));dv.setInt16(o,s<0?s*32768:s*32767,true);o+=2}
+  return new Blob([ab],{type:"audio/wav"});
+}
+
+// keep dubbed audio in sync with the (muted) video
+const V=$("#pv"), A=$("#pa");
+V.addEventListener("play",()=>{A.currentTime=V.currentTime;A.play()});
+V.addEventListener("pause",()=>A.pause());
+V.addEventListener("seeked",()=>{A.currentTime=V.currentTime});
+
+function save(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click()}
+$("#dlA").onclick=()=>save(wavBlob,"dubbed-audio.wav");
+$("#dlV").onclick=()=>{
+  if(!V.captureStream||!A.captureStream) return say("This browser cannot export video. Use Chrome or Edge.",1);
+  const btn=$("#dlV"); btn.disabled=true; V.currentTime=0;
+  const go=()=>{
+    const st=new MediaStream([...V.captureStream().getVideoTracks(),...A.captureStream().getAudioTracks()]);
+    const rec=new MediaRecorder(st,{mimeType:"video/webm"}), parts=[];
+    rec.ondataavailable=e=>parts.push(e.data);
+    rec.onstop=()=>{save(new Blob(parts,{type:"video/webm"}),"dubbed-video.webm");btn.disabled=false;say("Video exported.")};
+    V.onended=()=>rec.stop(); rec.start(); V.play(); say("Recording dubbed video in real time...");
+  };
+  V.addEventListener("seeked",go,{once:true});
+};
+
+$("#scan").onclick=scan; $("#dub").onclick=dub;
+$("#mPl").onclick=e=>sample("#mVo",e.target); $("#fPl").onclick=e=>sample("#fVo",e.target);
+</script>
+</body>
+</html>
