@@ -89,7 +89,7 @@ video,audio{width:100%;border-radius:10px;background:#000}
 <script>
 const $=s=>document.querySelector(s), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const API="https://generativelanguage.googleapis.com";
-const LLM="gemini-2.5-flash", TTS="gemini-2.5-flash-preview-tts";
+const LLM="gemini-3.8-flash", TTS="gemini-3.8-flash-tts"; // for faster, cheaper voices try "gemini-3.8-flash-lite-tts"
 const VOICES={
   male:["Puck","Charon","Fenrir","Orus","Enceladus","Iapetus","Umbriel","Algieba","Algenib","Rasalgethi","Alnilam","Schedar","Achird","Zubenelgenubi","Sadachbia","Sadaltager"],
   female:["Zephyr","Kore","Leda","Aoede","Callirrhoe","Autonoe","Despina","Erinome","Laomedeia","Achernar","Gacrux","Pulcherrima","Vindemiatrix","Sulafat"]
@@ -170,20 +170,23 @@ function show(){
   $("#lines").innerHTML=info.lines.map(l=>`<div>${l.start.toFixed(1)}s ${l.speaker}: ${l.original||""}<br><em>${l.hinglish}</em></div>`).join("");
 }
 
-function pcmToBuffer(ctx,b64){
-  const bin=atob(b64), n=bin.length>>1, buf=ctx.createBuffer(1,n,24000), ch=buf.getChannelData(0);
-  for(let i=0;i<n;i++){let v=bin.charCodeAt(2*i)|(bin.charCodeAt(2*i+1)<<8); if(v>32767)v-=65536; ch[i]=v/32768}
+async function toBuffer(ctx,b64){
+  const bin=atob(b64), u8=Uint8Array.from(bin,c=>c.charCodeAt(0));
+  if(bin.slice(0,4)==="RIFF") return ctx.decodeAudioData(u8.buffer); // 3.8 TTS returns a full WAV
+  const n=u8.length>>1, buf=ctx.createBuffer(1,n,24000), ch=buf.getChannelData(0), dv=new DataView(u8.buffer); // raw PCM fallback
+  for(let i=0;i<n;i++) ch[i]=dv.getInt16(2*i,true)/32768;
   return buf;
 }
 
 async function speak(ctx,text,voice,tone){
   const k=voice+"|"+tone+"|"+text;
   if(cache[k]) return cache[k];
+  const style=`${tone||"natural"}, relaxed and conversational like a real person talking, natural Indian Hinglish pronunciation, not reading`;
   const d=await post(`/v1beta/models/${TTS}:generateContent`,{
-    contents:[{parts:[{text:`Say in a ${tone||"natural"}, relaxed, conversational tone, like a real person talking and not reading: ${text}`}]}],
-    generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:voice}}}}});
+    contents:[{role:"user",parts:[{text,speechMetadata:{style}}]}],
+    generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{voice}}}});
   const part=d.candidates[0].content.parts.find(p=>p.inlineData);
-  return cache[k]=pcmToBuffer(ctx,part.inlineData.data);
+  return cache[k]=await toBuffer(ctx,part.inlineData.data);
 }
 
 async function sample(sel,btn){
