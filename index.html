@@ -113,12 +113,13 @@ async function ensureModels(){
   return M;
 }
 async function gen(kind,body){
-  const m=await ensureModels(); let last;
-  for(const name of m[kind].slice(0,4)){
+  const m=await ensureModels(); let last="";
+  const list=m.used[kind]?[m.used[kind]]:m[kind].slice(0,4); // once a model works, stick with it
+  for(const name of list){
     try{const d=await post(`/v1beta/models/${name}:generateContent`,body); m.used[kind]=name; return d}
-    catch(e){last=e; if(!/no longer available|not found|not supported|deprecated|permission|quota/i.test(e.message)) throw e}
+    catch(e){last=name+": "+e.message; if(!/no longer available|not found|not supported|deprecated/i.test(e.message)) throw new Error(last)}
   }
-  throw last;
+  throw new Error(last);
 }
 const VOICES={
   male:["Puck","Charon","Fenrir","Orus","Enceladus","Iapetus","Umbriel","Algieba","Algenib","Rasalgethi","Alnilam","Schedar","Achird","Zubenelgenubi","Sadachbia","Sadaltager"],
@@ -135,13 +136,19 @@ function prog(p){$("#bar i").style.width=Math.round(p*100)+"%"}
 function hdr(){return {"x-goog-api-key":key,"Content-Type":"application/json"}}
 
 async function post(path,body){
-  for(let i=0;i<5;i++){
+  for(let i=0;i<7;i++){
     const r=await fetch(API+path,{method:"POST",headers:hdr(),body:JSON.stringify(body)});
     if(r.ok) return r.json();
-    if((r.status===429||r.status>=500)&&i<4){await sleep(2500*(i+1));continue}
-    let m=r.statusText;try{m=(await r.json()).error.message}catch(e){}
+    let m=r.statusText,j=null;try{j=await r.json();m=j.error.message}catch(e){}
+    if((r.status===429||r.status>=500)&&i<6){
+      const hit=/retry in ([\d.]+)s/i.exec(m)||/"retryDelay":\s*"([\d.]+)s"/.exec(JSON.stringify(j||{}));
+      const w=Math.min(Math.ceil(hit?+hit[1]:10*(i+1))+1,70);
+      say(`Google is rate limiting requests. Waiting ${w}s, then continuing...`);
+      await sleep(w*1000);continue
+    }
     throw new Error(m)
   }
+  throw new Error("Rate limit still active. Wait a few minutes and press Dub again.");
 }
 
 async function upload(f){
@@ -250,7 +257,7 @@ async function dub(){
     const worker=async()=>{while(next<L.length){const i=next++;
       bufs[i]=await speak(ctx,L[i].hinglish,map[L[i].speaker]||"Puck",L[i].tone);
       done++; prog(.1+.7*done/L.length); say(`Voicing lines ${done}/${L.length}...`)}};
-    await Promise.all([worker(),worker()]);
+    await worker(); // one at a time keeps us under the voice rate limit
 
     say("Mixing audio...");
     const url=URL.createObjectURL(file), v=$("#pv"); v.src=url;
@@ -267,7 +274,7 @@ async function dub(){
     const out=await off.startRendering();
     wavBlob=toWav(out); $("#pa").src=URL.createObjectURL(wavBlob);
     $("#s3").hidden=false; prog(1); say(`Done (voices: ${M.used.tts}). Press play to watch the dub.`); $("#s3").scrollIntoView({behavior:"smooth"});
-  }catch(e){say("Dubbing failed: "+e.message,1)}
+  }catch(e){say("Dubbing failed: "+e.message+" Finished lines are kept, so press Dub again to resume.",1)}
   $("#dub").disabled=false;
 }
 
