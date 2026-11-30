@@ -89,7 +89,37 @@ video,audio{width:100%;border-radius:10px;background:#000}
 <script>
 const $=s=>document.querySelector(s), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const API="https://generativelanguage.googleapis.com";
-const LLM="gemini-3.8-flash", TTS="gemini-3.8-flash-tts"; // for faster, cheaper voices try "gemini-3.8-flash-lite-tts"
+// Model discovery: ask Google which models this key can use, rank them, and use the best.
+let M=null, Mkey="";
+async function ensureModels(){
+  if(M&&Mkey===key) return M;
+  Mkey=key; M={llm:["gemini-3.8-flash"],tts:["gemini-3.8-flash-tts","gemini-3.8-flash-lite-tts"],used:{}};
+  try{
+    let all=[],tok="";
+    do{
+      const r=await fetch(`${API}/v1beta/models?pageSize=1000${tok?"&pageToken="+tok:""}`,{headers:{"x-goog-api-key":key}});
+      if(!r.ok) break;
+      const j=await r.json(); all=all.concat(j.models||[]); tok=j.nextPageToken||"";
+    }while(tok);
+    const ok=all.filter(m=>(m.supportedGenerationMethods||[]).includes("generateContent")).map(m=>m.name.replace("models/","")).filter(n=>/^gemini-\d/.test(n));
+    // newest version first; at the same version prefer flash, then pro, then lite
+    const score=n=>parseFloat(n.match(/^gemini-(\d+(?:\.\d+)?)/)[1])*100+(/lite/.test(n)?1:/pro/.test(n)?2:/flash/.test(n)?3:0);
+    const rank=a=>a.sort((x,y)=>score(y)-score(x));
+    const skip=/image|embed|live|audio|robot|computer|veo|aqa|customtools|learn/;
+    const tts=rank(ok.filter(n=>/tts/.test(n)));
+    const llm=rank(ok.filter(n=>!/tts/.test(n)&&!skip.test(n)&&/flash|pro/.test(n)));
+    if(tts.length) M.tts=tts; if(llm.length) M.llm=llm;
+  }catch(e){}
+  return M;
+}
+async function gen(kind,body){
+  const m=await ensureModels(); let last;
+  for(const name of m[kind].slice(0,4)){
+    try{const d=await post(`/v1beta/models/${name}:generateContent`,body); m.used[kind]=name; return d}
+    catch(e){last=e; if(!/no longer available|not found|not supported|deprecated|permission|quota/i.test(e.message)) throw e}
+  }
+  throw last;
+}
 const VOICES={
   male:["Puck","Charon","Fenrir","Orus","Enceladus","Iapetus","Umbriel","Algieba","Algenib","Rasalgethi","Alnilam","Schedar","Achird","Zubenelgenubi","Sadachbia","Sadaltager"],
   female:["Zephyr","Kore","Leda","Aoede","Callirrhoe","Autonoe","Despina","Erinome","Laomedeia","Achernar","Gacrux","Pulcherrima","Vindemiatrix","Sulafat"]
@@ -144,7 +174,7 @@ async function scan(){
   try{
     say("Uploading video to Gemini..."); const fl=await upload(file); prog(.3);
     say("Scanning speakers and writing the Hinglish script...");
-    const d=await post(`/v1beta/models/${LLM}:generateContent`,{contents:[{parts:[{fileData:{mimeType:fl.mimeType,fileUri:fl.uri}},{text:PROMPT}]}],generationConfig:{responseMimeType:"application/json"}});
+    const d=await gen("llm",{contents:[{parts:[{fileData:{mimeType:fl.mimeType,fileUri:fl.uri}},{text:PROMPT}]}],generationConfig:{responseMimeType:"application/json"}});
     const raw=d.candidates[0].content.parts.map(p=>p.text||"").join("").replace(/```json|```/g,"").trim();
     info=JSON.parse(raw);
     info.lines=info.lines.map(l=>({...l,start:+l.start,end:+l.end})).filter(l=>l.hinglish&&isFinite(l.start)&&isFinite(l.end)).sort((a,b)=>a.start-b.start);
@@ -156,7 +186,7 @@ async function scan(){
 function show(){
   $("#s2").hidden=false;
   const total=Math.max(...info.lines.map(l=>l.end),1);
-  $("#info").textContent=`Language: ${info.language} · ${info.speakers.length} speakers · ${info.lines.length} lines`;
+  $("#info").textContent=`Language: ${info.language} · ${info.speakers.length} speakers · ${info.lines.length} lines · scanned with ${M.used.llm}`;
   $("#lanes").innerHTML=info.speakers.map((s,i)=>{
     const blocks=info.lines.filter(l=>l.speaker===s.id).map(l=>`<i style="left:${l.start/total*100}%;width:${Math.max((l.end-l.start)/total*100,.4)}%;background:${COLORS[i%8]}"></i>`).join("");
     return `<div class="lane"><b title="${s.role}">${s.name} (${s.role})</b><div class="track">${blocks}</div></div>`}).join("");
@@ -182,7 +212,7 @@ async function speak(ctx,text,voice,tone){
   const k=voice+"|"+tone+"|"+text;
   if(cache[k]) return cache[k];
   const style=`${tone||"natural"}, relaxed and conversational like a real person talking, natural Indian Hinglish pronunciation, not reading`;
-  const d=await post(`/v1beta/models/${TTS}:generateContent`,{
+  const d=await gen("tts",{
     contents:[{role:"user",parts:[{text,speechMetadata:{style}}]}],
     generationConfig:{responseModalities:["AUDIO"],speechConfig:{voiceConfig:{voice}}}});
   const part=d.candidates[0].content.parts.find(p=>p.inlineData);
@@ -236,7 +266,7 @@ async function dub(){
     plan.forEach(p=>{const s=off.createBufferSource();s.buffer=bufs[p.i];s.playbackRate.value=p.rate;s.connect(off.destination);s.start(p.t)});
     const out=await off.startRendering();
     wavBlob=toWav(out); $("#pa").src=URL.createObjectURL(wavBlob);
-    $("#s3").hidden=false; prog(1); say("Done. Press play to watch the dub."); $("#s3").scrollIntoView({behavior:"smooth"});
+    $("#s3").hidden=false; prog(1); say(`Done (voices: ${M.used.tts}). Press play to watch the dub.`); $("#s3").scrollIntoView({behavior:"smooth"});
   }catch(e){say("Dubbing failed: "+e.message,1)}
   $("#dub").disabled=false;
 }
